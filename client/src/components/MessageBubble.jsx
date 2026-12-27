@@ -58,9 +58,13 @@ export function MessageBubble({
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-slate-400">
-              <span className="h-2 w-2 rounded-full bg-brand-500 animate-pulse" />
-              Searching knowledge base &amp; drafting answer...
+            <div className="flex items-center gap-2.5 py-0.5 text-sm text-slate-500 dark:text-slate-400">
+              <span className="flex items-center gap-1" aria-hidden="true">
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-brand-600 dark:bg-brand-400" />
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-brand-600 dark:bg-brand-400" />
+                <span className="typing-dot h-1.5 w-1.5 rounded-full bg-brand-600 dark:bg-brand-400" />
+              </span>
+              <span className="text-xs font-medium">Searching docs &amp; drafting answer...</span>
             </div>
           )}
         </div>

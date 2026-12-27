@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  ArrowDown,
   ArrowUp,
   BookOpen,
   Menu,
@@ -38,10 +39,16 @@ export function ChatPage() {
   const [activeSource, setActiveSource] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const abortRef = useRef(null);
+  const feedRef = useRef(null);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
+  const isNearBottomRef = useRef(true);
+  const tokenBufferRef = useRef('');
+  const rafIdRef = useRef(null);
 
   const loadSessions = useCallback(async (q = '') => {
     try {
@@ -64,10 +71,12 @@ export function ChatPage() {
       setMessages([]);
       setActiveSessionTitle('New conversation');
       setActiveSource(null);
+      setLoadingMessages(false);
       return;
     }
 
     let cancelled = false;
+    setLoadingMessages(true);
     api
       .getSessionMessages(sessionId)
       .then((res) => {
@@ -75,11 +84,16 @@ export function ChatPage() {
         setMessages(res.messages || []);
         setActiveSessionTitle(res.session?.title || 'Conversation');
         setActiveSource(null);
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
       })
       .catch((err) => {
         if (!cancelled) {
           setErrorBanner(err.message);
         }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMessages(false);
       });
 
     return () => {
@@ -87,9 +101,33 @@ export function ChatPage() {
     };
   }, [sessionId]);
 
+  const handleFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 96;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom && messages.length > 0);
+  };
+
+  const scrollToBottom = (smooth = true) => {
+    const el = feedRef.current;
+    if (!el) return;
+    if (smooth) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+  };
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    if (isNearBottomRef.current) {
+      // Instant scroll during rapid streaming avoids smooth-scroll animation lag
+      scrollToBottom(!isStreaming);
+    }
+  }, [messages, isStreaming]);
 
   const handleNewChat = () => {
     if (isStreaming && abortRef.current) {
@@ -153,8 +191,21 @@ export function ChatPage() {
     ]);
 
     setIsStreaming(true);
+    isNearBottomRef.current = true;
     const controller = new AbortController();
     abortRef.current = controller;
+
+    const flushTokens = () => {
+      rafIdRef.current = null;
+      const chunk = tokenBufferRef.current;
+      if (!chunk) return;
+      tokenBufferRef.current = '';
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === tempAssistantId ? { ...m, content: m.content + chunk } : m
+        )
+      );
+    };
 
     try {
       await streamChatMessage({
@@ -174,13 +225,17 @@ export function ChatPage() {
           );
         },
         onToken: (text) => {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === tempAssistantId ? { ...m, content: m.content + text } : m
-            )
-          );
+          tokenBufferRef.current += text;
+          if (!rafIdRef.current) {
+            rafIdRef.current = requestAnimationFrame(flushTokens);
+          }
         },
         onDone: ({ message, sessionTitle }) => {
+          if (rafIdRef.current) {
+            cancelAnimationFrame(rafIdRef.current);
+            rafIdRef.current = null;
+          }
+          tokenBufferRef.current = '';
           setActiveSessionTitle(sessionTitle);
           setMessages((prev) =>
             prev.map((m) => (m.id === tempAssistantId ? message : m))
@@ -198,8 +253,14 @@ export function ChatPage() {
         setMessages((prev) => prev.filter((m) => m.id !== tempAssistantId || m.content));
       }
     } finally {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      tokenBufferRef.current = '';
       setIsStreaming(false);
       abortRef.current = null;
+      textareaRef.current?.focus();
     }
   };
 
@@ -307,9 +368,20 @@ export function ChatPage() {
         )}
 
         {/* Messages Feed */}
-        <main className="flex-1 overflow-y-auto px-4 py-6">
-          <div className="mx-auto max-w-3xl space-y-6">
-            {messages.length === 0 ? (
+        <div className="relative flex-1 overflow-hidden">
+          <main
+            ref={feedRef}
+            onScroll={handleFeedScroll}
+            className="h-full overflow-y-auto px-4 py-6"
+          >
+            <div className="mx-auto max-w-3xl space-y-6">
+              {loadingMessages ? (
+                <div className="space-y-4 py-6 animate-pulse">
+                  <div className="ml-auto h-11 w-2/3 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+                  <div className="h-24 w-4/5 rounded-2xl bg-white border border-slate-200/80 dark:border-slate-800 dark:bg-slate-900" />
+                  <div className="ml-auto h-11 w-1/2 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70" />
+                </div>
+              ) : messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-14 text-center">
                 <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-600 text-white shadow-md shadow-brand-600/20">
                   <Sparkles className="h-6 w-6" />
@@ -351,9 +423,21 @@ export function ChatPage() {
                 />
               ))
             )}
-            <div ref={bottomRef} />
-          </div>
-        </main>
+              <div ref={bottomRef} />
+            </div>
+          </main>
+
+          {showScrollBottom && (
+            <button
+              type="button"
+              onClick={() => scrollToBottom(true)}
+              className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <ArrowDown className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+              <span>Jump to latest</span>
+            </button>
+          )}
+        </div>
 
         {/* Bottom Composer */}
         <footer className="shrink-0 px-4 pb-4 pt-2">
